@@ -1,12 +1,20 @@
-import 'dotenv/config';
 
-import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
+export async function createPostgresCheckpointer() {
+  const databaseUrl = process.env.DATABASE_URL;
 
-const connectionString = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error(
+      "DATABASE_URL is required when MEMORY_MODE is 'postgres'",
+    );
+  }
 
-if (!connectionString) {
-  throw new Error('DATABASE_URL is not defined');
+  const { PostgresSaver } = await import(
+    '@langchain/langgraph-checkpoint-postgres'
+  );
+
+  const checkpointer = PostgresSaver.fromConnString(databaseUrl);
+
+  await checkpointer.setup();
+
+  return checkpointer;
 }
-
-export const postgresCheckpointer =
-  PostgresSaver.fromConnString(connectionString);

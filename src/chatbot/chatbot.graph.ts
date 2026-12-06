@@ -1,3 +1,4 @@
+
 import {
   END,
   MessagesValue,
@@ -7,23 +8,25 @@ import {
 } from '@langchain/langgraph';
 
 import type { ChatOllama } from '@langchain/ollama';
-import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+
+import { createCheckpointer } from '../memory/index.js';
 
 const chatbotState = new StateSchema({
   messages: MessagesValue,
 });
 
-export function createChatbotGraph(
-  model: ChatOllama,
-  checkpointer: BaseCheckpointSaver,
-) {
-  const chatbotNode = async (state: typeof chatbotState.State) => {
+export async function createChatbotGraph(model: ChatOllama) {
+  const chatbotNode = async (
+    state: typeof chatbotState.State,
+  ) => {
     const modelResponse = await model.invoke(state.messages);
 
     return {
       messages: [modelResponse],
     };
   };
+
+  const checkpointer = await createCheckpointer();
 
   return new StateGraph(chatbotState)
     .addNode('chatbot', chatbotNode)
