@@ -77,9 +77,7 @@ export class VirusChatbot {
               role: 'human',
               content: `
 You are a conversational AI assistant with persistent conversation memory.
-
 Use the conversation history to answer normal conversational questions and remember information the user has previously provided.
-
 Use the provided knowledge when the user's question requires information from the knowledge base.
 
 Knowledge:
