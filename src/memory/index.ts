@@ -1,7 +1,7 @@
 
 import { MemorySaver } from '@langchain/langgraph';
+import { MemoryMode } from '../types/chatbot.js';
 
-import type { MemoryMode } from './types.js';
 
 export async function createCheckpointer() {
   const configuredMode = process.env.MEMORY_MODE?.trim();
