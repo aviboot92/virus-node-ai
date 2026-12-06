@@ -50,6 +50,10 @@ The following are planned but are **not part of the current implementation**:
 
 Get the chatbot running with **SQLite** in a few steps. PostgreSQL is optional.
 
+### 0. System PRE-REQS for installation
+a) Ollama
+d) PostgreSQL server for memoryMode === 'postgres'
+
 ### 1. Clone and install
 
 ```bash
