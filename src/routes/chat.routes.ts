@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { VirusChatbot } from '../chatbot/VirusChatbot.js';
+import { VirusChatbot, PostgresInitError } from '../chatbot/VirusChatbot.js';
 import type { MemoryMode } from '../types/chatbot.js';
 import type { ChatRequest, ChatResponse } from '../types/api.js';
 
@@ -46,10 +46,7 @@ export function createChatRouter(chatbot: VirusChatbot) {
     } catch (error) {
       console.error('Chat error:', error);
 
-      if (
-        error instanceof Error &&
-        error.message.includes('PostgreSQL is unavailable')
-      ) {
+      if (error instanceof PostgresInitError) {
         return res.status(503).json({
           error: 'PostgreSQL is unavailable',
           message:
