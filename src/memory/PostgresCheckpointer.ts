@@ -4,69 +4,104 @@ import pg from 'pg';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 
 let savedCheckpointer: PostgresSaver | null = null;
-let initPromise: Promise<void> | null = null;
-let hasBeenConfigured = false;
+let activePool: pg.Pool | null = null;
+let initPromise: Promise<PostgresSaver> | null = null;
+let shutdownPromise: Promise<void> | null = null;
+let isShuttingDown = false;
 
-/**
- * Returns a PostgresSaver instance.
- * - Lazily initializes on first call when DATABASE_URL is present.
- * - Deduplicates concurrent calls via a shared promise.
- * - Cleans up the pg.Pool on failure (no leaks).
- */
 export async function getPostgresCheckpointer(): Promise<PostgresSaver> {
-  // Already initialized — return cached instance immediately.
-  if (savedCheckpointer) return savedCheckpointer;
-
-  // DATABASE_URL must exist when PostgreSQL is explicitly selected.
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) {
-    throw new Error(
-      'PostgreSQL checkpointer selected but DATABASE_URL is not set. ' +
-        'Set DATABASE_URL in your .env file or remove the --postgres flag.',
-    );
+  if (isShuttingDown) {
+    throw new Error('PostgreSQL checkpointer is shutting down.');
   }
 
-  hasBeenConfigured = true;
+  if (savedCheckpointer) return savedCheckpointer;
 
-  // Retry-safe: only initiate if no in-progress promise exists.
   if (!initPromise) {
-    let pool: pg.Pool | null = null;
-    initPromise = (async () => {
-      pool = new pg.Pool({ connectionString: dbUrl });
-      const saver = new PostgresSaver(pool);
-      await saver.setup();
-      savedCheckpointer = saver;
-    })().catch(async (err: Error) => {
-      // Fully awaited cleanup — don't leak the pool or stale references.
-      if (pool) {
-        await pool.end();
+    const dbUrl = process.env.DATABASE_URL;
+
+    if (!dbUrl) {
+      throw new Error(
+        'PostgreSQL checkpointer selected but DATABASE_URL is not set. ' +
+          'Set DATABASE_URL in your .env file or remove the --postgres flag.',
+      );
+    }
+
+    const pending = (async () => {
+      const pool = new pg.Pool({ connectionString: dbUrl });
+      activePool = pool;
+
+      try {
+        const saver = new PostgresSaver(pool);
+        await saver.setup();
+
+        if (isShuttingDown) {
+          throw new Error('PostgreSQL initialization cancelled because shutdown started.');
+        }
+
+        savedCheckpointer = saver;
+        return saver;
+      } catch (error) {
+        try {
+          await pool.end();
+        } catch (cleanupError) {
+          console.error('PostgreSQL pool cleanup failed:', cleanupError);
+        }
+
+        if (activePool === pool) activePool = null;
+        savedCheckpointer = null;
+        throw error;
       }
-      initPromise = null; // allow retry on next call
-      if (!hasBeenConfigured) return; // DATABASE_URL was never set, nothing to clean up
+    })();
 
-      hasBeenConfigured = false;
-      savedCheckpointer = null;
+    initPromise = pending;
 
-      throw err;
+    void pending.catch(() => {
+      if (initPromise === pending) initPromise = null;
     });
   }
 
-  await initPromise;
-  return savedCheckpointer!;
+  return initPromise;
 }
 
-/**
- * Idempotent shutdown — safe to call multiple times.
- * Closes the PostgreSQL connection pool and resets internal state.
- */
 export async function shutdownPostgres(): Promise<void> {
-  if (savedCheckpointer) {
-    try {
-      // PostgresSaver.end() also closes its internal pool — do NOT separately end the pool.
-      await savedCheckpointer.end();
-    } catch { /* ignore */ }
+  if (shutdownPromise) return shutdownPromise;
+
+  isShuttingDown = true;
+
+  shutdownPromise = (async () => {
+    const pendingInitialization = initPromise;
+
+    if (pendingInitialization) {
+      try {
+        await pendingInitialization;
+      } catch {
+        // Initialization already performs its own failure cleanup.
+      }
+    }
+
+    const saver = savedCheckpointer;
+    const pool = activePool;
+
     savedCheckpointer = null;
+    activePool = null;
     initPromise = null;
-    hasBeenConfigured = false;
-  }
+
+    if (saver) {
+      try {
+        await saver.end();
+      } catch (error) {
+        console.error('PostgreSQL shutdown failed:', error);
+      }
+    } else if (pool) {
+      try {
+        await pool.end();
+      } catch (error) {
+        console.error('PostgreSQL pool shutdown failed:', error);
+      }
+    }
+
+    console.log('PostgreSQL shutdown completed.');
+  })();
+
+  return shutdownPromise;
 }

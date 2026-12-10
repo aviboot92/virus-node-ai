@@ -37,7 +37,7 @@ async function runTests() {
     } catch (err: any) {
       report(
         'error mentions DATABASE_URL',
-        typeof err?.message === 'string' && err.message.includes('DATABASE_URL')
+        typeof err?.message === 'string' && err.message.includes('DATABASE_URL'),
       );
     }
 
@@ -79,15 +79,17 @@ async function runTests() {
       ]);
       report(
         'concurrent calls share dedup path',
-        results.every(r => r.status === 'rejected'),
+        results.every((r) => r.status === 'rejected'),
       );
-    } catch { /* Should not reach here */ }
+    } catch {
+      /* Should not reach here */
+    }
 
     // Test 7: Idempotent shutdown before init (integration-safe)
     console.log('\n[INTEGRATION] Test 7: shutdownPostgres idempotent without init');
     try {
       await shutdownPostgres();
-      await shutdownPostgres(); // second call should also not throw
+      await shutdownPostgres();
       report('double-shutdown safe', true);
     } catch {
       report('double-shutdown safe', false);
@@ -102,11 +104,14 @@ async function runTests() {
       await getPostgresCheckpointer();
       report('missing DATABASE_URL blocked', false);
     } catch (err: any) {
-      report('error message references env var', !!err?.message && err.message.includes('DATABASE_URL'));
+      report(
+        'error message references env var',
+        !!err?.message && err.message.includes('DATABASE_URL'),
+      );
     }
 
     // Test 9: concurrent retry produces consistent result (no partial init)
-    console.log('\n[INTEGRATION] Test 9: Concurrent retry consistency');
+    console.log('\n[INTEGRATION] Test 9: Sequential retry consistency');
     const r1 = await getPostgresCheckpointer().catch(() => null);
     const r2 = await getPostgresCheckpointer().catch(() => null);
     report('consistent on both calls', r1 === r2);
@@ -121,10 +126,9 @@ async function runTests() {
       // as long as it doesn't crash the test runner, that's fine.
       report('shutdown ran without crashing', true);
     }
-
   } finally {
     if (savedDbUrl) process.env.DATABASE_URL = savedDbUrl;
-    else delete 'DATABASE_URL' in process.env && delete process.env.DATABASE_URL;
+    else (delete 'DATABASE_URL') in process.env && delete process.env.DATABASE_URL;
   }
 
   console.log('\n===== Test Results =====');
