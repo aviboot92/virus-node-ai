@@ -35,6 +35,8 @@
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.3",
     "@types/pg": "^8.23.1",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2",
     "prisma": "^7.10.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
