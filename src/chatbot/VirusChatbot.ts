@@ -4,19 +4,34 @@ import { MemorySaver } from '@langchain/langgraph';
 import { createChatbotGraph } from './chatbot.graph.js';
 import { ChatbotGraph, type MemoryMode } from '../types/chatbot.js';
 
-import { postgresCheckpointer } from '../memory/PostgresCheckpointer.js';
+import { getPostgresCheckpointer } from '../memory/PostgresCheckpointer.js';
 import { sqliteCheckpointer } from '../memory/SqliteCheckpointer.js';
 import { RagService } from '../rag/RagService.js';
+
+// Typed error for PostgreSQL-specific failures.
+export class PostgresInitError extends Error {
+  constructor(original: Error) {
+    super('Failed to initialize PostgreSQL checkpointer');
+    this.name = 'PostgresInitError';
+    this.message = original.message;
+    this.stack = original.stack;
+    // Preserve the original error as `cause` for diagnostics.
+    Object.defineProperty(this, 'cause', { value: original, enumerable: false });
+  }
+}
 
 export class VirusChatbot {
   // This is state is responsible for model
   private chatbotModel: ChatOllama;
-  // This is state is responsible for Graphs
-  // These graphs have two memories one is Ephemeral for RAM Memory
+  // This is the Graph state instances
+  // Ephemeral mode — in-memory, no persistence.
   private ephemeralGraph: ChatbotGraph;
-  // These graphs have two memories one is Ephemeral for ROM Memory
+  // SQLite mode — persistent file-backed storage.
   private sqliteGraph: ChatbotGraph;
+  // PostgreSQL mode — lazily initialized and deduplicated.
   private postgreGraph?: ChatbotGraph;
+  // Promise-guarded concurrent init for postgres graph.
+  private postgreInitPromise?: Promise<ChatbotGraph>;
   // This is the RAG_SERVICE State.
   private ragService: RagService;
 
@@ -36,38 +51,43 @@ export class VirusChatbot {
     );
     this.ragService = new RagService();
   }
-  // Heart of the ARCHITECTURE. Refer README docs
-  private getGraph(memoryMode: MemoryMode): ChatbotGraph {
+
+  // Get graph by memory mode — concurrent-safe for postgres.
+  private async getGraph(memoryMode: MemoryMode): Promise<ChatbotGraph> {
     switch (memoryMode) {
       case 'ephemeral':
         return this.ephemeralGraph;
 
       case 'postgres':
-        try {
-          if (!this.postgreGraph) {
-            this.postgreGraph = createChatbotGraph(
+        if (!this.postgreInitPromise) {
+          this.postgreInitPromise = (async () => {
+            const checkpointer = await getPostgresCheckpointer();
+            const graph = createChatbotGraph(
               this.chatbotModel,
-              postgresCheckpointer,
+              checkpointer,
             );
-          }
-
-          return this.postgreGraph;
-        } catch (error) {
-          console.error('PostgreSQL initialization error:', error);
-
-          throw new Error(
-            'PostgreSQL is unavailable. Please install and start PostgreSQL, or use SQLite instead.',
-          );
+            this.postgreGraph = graph;
+            return graph;
+          })().catch((err: Error) => {
+            // On failure, reset the promise so callers can retry.
+            this.postgreInitPromise = undefined;
+            const typedErr = new PostgresInitError(err);
+            throw typedErr;
+          });
         }
+        return this.postgreInitPromise;
 
       case 'sqlite':
+        return this.sqliteGraph;
+
       default:
         return this.sqliteGraph;
     }
   }
-  // It invokes State Graph for every new Instance it is created
+
+  // Heart of the ARCHITECTURE. Refer README docs
   async chat(message: string, threadId: string, memoryMode: MemoryMode) {
-    const graph = this.getGraph(memoryMode);
+    const graph = await this.getGraph(memoryMode);
     const context = await this.ragService.retrieve(message, 3);
     try {
       const result = await graph.invoke(
@@ -133,14 +153,24 @@ Rules:
         })
         .join('');
     } catch (error) {
+      // Typed error discrimination by mode — not fragile string matching.
       if (memoryMode === 'postgres') {
-        console.error('PostgreSQL error:', error);
+        if (error instanceof PostgresInitError) {
+          console.error('PostgreSQL initialization failed:', error);
+
+          throw new Error(
+          'PostgreSQL is unavailable. Please install and start PostgreSQL, or use SQLite instead.',
+            );
+          }
+        // If it's a regular error (e.g., connection issue during invocation), preserve the cause.
+        console.error('PostgreSQL invocation error:', error);
 
         throw new Error(
-          'PostgreSQL is unavailable. Please install and start PostgreSQL, or use SQLite instead.',
+          'PostgreSQL checkpointer failed during operation.',
         );
       }
 
+      // Non-postgres errors: re-throw as-is with original cause intact.
       throw error;
     }
   }

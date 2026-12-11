@@ -1,51 +1,104 @@
+import http from 'http';
 import express from 'express';
 import cors from 'cors';
-
+import { shutdownServer } from './serverLifecycle.js';
 import { VirusChatbot } from './chatbot/VirusChatbot.js';
-import { postgresCheckpointer } from './memory/PostgresCheckpointer.js';
 import { createChatRouter } from './routes/chat.routes.js';
+import { shutdownPostgres } from './memory/PostgresCheckpointer.js';
 
-// Server port configuration.
-// This is the local port used to expose the Virus AI Bot API.
+// Server configuration.
 const PORT = 5000;
 
-// Bootstraps the application.
-// It prepares the memory layer and starts the Express server.
-async function startServer() {
-  // Initialize the PostgreSQL memory setup before serving requests.
-  await postgresCheckpointer.setup();
+// HTTP server reference used during graceful shutdown.
+let _server: http.Server | undefined;
 
-  // Create the Express app that handles incoming HTTP requests.
+// Shared shutdown promise ensures repeated signals use the same operation.
+let shutdownPromise: Promise<void> | null = null;
+
+/**
+ * Gracefully shuts down VirusAI.
+ *
+ * 1. Stops accepting new HTTP connections.
+ * 2. Waits for active HTTP requests to finish.
+ * 3. Closes PostgreSQL resources.
+ *
+ * Repeated calls share the same shutdown operation.
+ */
+
+export function gracefulShutdown(): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+
+  console.log('Starting graceful shutdown...');
+
+  shutdownPromise = (async () => {
+    const server = _server;
+    const wasListening = server?.listening ?? false;
+
+    await shutdownServer(server, shutdownPostgres);
+
+    if (wasListening) {
+      console.log('HTTP server closed — all requests drained.');
+    } else {
+      console.log('No active HTTP server — skipping drain.');
+    }
+
+    console.log('Shutdown complete.');
+  })();
+
+  return shutdownPromise;
+}
+
+/**
+ * Registers process shutdown handlers.
+ */
+function registerShutdownHandlers(): void {
+  const handleShutdown = () => {
+    void gracefulShutdown().catch((error) => {
+      console.error('Graceful shutdown failed:', error);
+      process.exitCode = 1;
+    });
+  };
+
+  process.on('SIGINT', handleShutdown);
+  process.on('SIGTERM', handleShutdown);
+}
+
+/**
+ * Starts the VirusAI Express server.
+ */
+async function startServer(): Promise<void> {
   const app = express();
 
-  // Allow browser clients to call the API from different origins.
+  // Middleware.
   app.use(cors());
-  // Parse incoming JSON request bodies so chat payloads are readable.
   app.use(express.json());
 
-  // Instantiate the chatbot engine that powers the conversation flow.
+  // Initialize chatbot.
   const chatbot = new VirusChatbot();
 
-  // Simple health check endpoint.
-  // Useful for verifying that the bot service is alive and responding.
+  // Health check.
   app.get('/', (_req, res) => {
     res.json({
       message: 'Virus AI Bot is running',
     });
   });
 
-  // Mount the chat API under /chat.
-  // All chat requests are routed through the chatbot router.
+  // Chat API.
   app.use('/chat', createChatRouter(chatbot));
 
-  // Start listening for incoming requests on the configured port.
-  app.listen(PORT, () => {
+  // Start HTTP server.
+  const server = app.listen(PORT, () => {
     console.log(`VirusAI Server running on http://localhost:${PORT}`);
   });
+
+  _server = server;
+
+  // Register SIGINT and SIGTERM handlers.
+  registerShutdownHandlers();
 }
 
-// Run the server and fail fast if startup breaks.
+// Start application.
 startServer().catch((error) => {
   console.error('Failed to start server:', error);
-  process.exit(1);
+  process.exitCode = 1;
 });
