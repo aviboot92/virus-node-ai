@@ -11,3 +11,6 @@ src/generated/prisma/
 data/*.db
 data/*.db-shm
 data/*.db-wal
+
+# Local Ollama model configuration
+Modelfile.*
